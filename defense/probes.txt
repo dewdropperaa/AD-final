@@ -1,0 +1,35 @@
+# probes.txt  --  how checker_probe.py proves each service is REALLY OK (store a flag, read it back),
+# the same move the jury checker makes. One line per service. Fill these in on game day once you
+# know your ports and how each service stores and returns data.
+#
+# A port with NO line here is not probed (monitor.py still watches that it answers at all).
+#
+# ---------------------------------------------------------------------------------------------
+# REST services (most of them):  <port> http store=<write path> read=<read path with {id}> [more]
+#
+#   register=/path      POST here first; reuse the token from its JSON reply   (optional)
+#   token_key=token     JSON key that holds that token                        (default: token)
+#   token_header=X-Token  send the token as this header on store + read       (default: none)
+#   store=/note         path the flag is POSTed to                            (required)
+#   store_method=POST   POST or PUT                                           (default: POST)
+#   store_ct=text/plain Content-Type of the stored body                       (default: text/plain)
+#   id_key=id           JSON key in the store reply that is the id; omit it to use the whole reply
+#   read=/note/{id}     path to GET the flag back; {id} and {token} are filled in   (required)
+#   expect={flag}       text the read body must contain; {flag},{id} filled in (default: {flag})
+#
+# Example for a notes-style service on 8080 that hands out a token, then stores/returns notes:
+#
+# 8080  http register=/register token_key=token token_header=X-Token store=/note id_key=id read=/note/{id}
+#
+# Simplest case -- POST returns the id as plain text, GET by that id returns the flag:
+#
+# 9001  http store=/put read=/get/{id}
+#
+# ---------------------------------------------------------------------------------------------
+# Anything NOT shaped like that (raw TCP, a DB, a custom protocol): run your own tiny probe script.
+# checker_probe.py drives it in two modes through the environment:
+#
+#   PROBE_MODE=store  FLAG=<token>            CHECK_HOST CHECK_PORT   -> store FLAG, print its id, exit 0
+#   PROBE_MODE=read   FLAG=<token> PROBE_ID=<id>  CHECK_HOST CHECK_PORT -> exit 0 iff FLAG reads back
+#
+# 1337  cmd python3 defense/probes/svc2_probe.py

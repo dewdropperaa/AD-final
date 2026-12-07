@@ -1,0 +1,50 @@
+# Starter signatures for filter_proxy.py, grouped by attack class. ALL DISABLED.
+# Copy a line into defense/rules.txt ONLY after --dry-run shows it never matches the checker.
+# These are byte regexes against raw client data (so URL-encoded variants are listed too).
+# A service that legitimately accepts code, templates, SQL-looking text or file paths will
+# false-positive on the matching class: skip that class for that service.
+
+## Path traversal / local file read
+# \.\./\.\./|\.\.%2[fF]|%2[eE]%2[eE][/%]|\.\.\\\.\.\\
+# /etc/passwd|/proc/self/|/root/\.ssh|\.env\b
+
+## SQL injection
+# (?i)('|%27)\s*(or|and)\s*('|%27)?\d+('|%27)?\s*=\s*('|%27)?\d
+# (?i)union(\s|\+|%20|/\*.*?\*/)+(all(\s|\+|%20)+)?select
+# (?i)(sleep|benchmark|pg_sleep|waitfor(\s|\+|%20)+delay)\s*\(
+# (?i)information_schema|sqlite_master|pg_catalog
+
+## Command injection
+# (;|\||&&|`|\$\(|%3[bB]|%7[cC])\s*(cat|ls|id|sh|bash|nc|curl|wget|python\d?|perl)\b
+# /bin/(ba)?sh|/dev/tcp/
+
+## Template injection
+# \{\{.*(__class__|__globals__|__subclasses__|config|self|request).*\}\}
+# \$\{.*(Runtime|ProcessBuilder|getClass).*\}|<%=.*%>
+
+## Unsafe deserialization (magic prefixes; they also appear base64-encoded)
+# \xac\xed\x00\x05|rO0AB
+# \x80[\x02-\x05].*(cos|cposix|csubprocess|c__builtin__)\n|gASV|gAN
+# O:\d+:"[A-Za-z_\\]+":\d+:\{
+
+## PHP wrappers and uploads
+# (?i)php://(filter|input)|data://text|expect://|phar://
+# (?i)filename="[^"]*\.(php\d?|phtml|phar|jsp|aspx?)"
+
+## XXE / SSRF
+# (?i)<!ENTITY|<!DOCTYPE[^>]*\[|SYSTEM\s+"(file|http|ftp|php)
+# (?i)(url|uri|host|target|dest)=(https?%3[aA]%2[fF]%2[fF]|https?://)(127\.|localhost|169\.254\.|0\.0\.0\.0|\[::1\])
+
+## NoSQL / prototype pollution
+# \[\$(ne|gt|lt|regex|where|in)\]|"\$(ne|gt|where|regex)"\s*:
+# __proto__|constructor\[prototype\]|constructor\.prototype
+
+## Binary services: long filler runs and format-string probes
+# (A{200,}|\x90{32,}|(\x41\x41\x41\x41){50,})
+# (%\d*\$?[npx]){4,}|%n%n
+
+## Scanner / tool noise (cheap to drop, but attackers change these in seconds)
+# (?i)user-agent:\s*(sqlmap|nikto|nuclei|gobuster|ffuf|wfuzz|dirbuster|masscan)
+
+## Template for a rule you derive from captured traffic (pcap_search.py --flag-out):
+# {{BYTES_UNIQUE_TO_THE_ATTACK_YOU_SAW}}

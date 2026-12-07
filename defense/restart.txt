@@ -1,0 +1,16 @@
+# restart.txt  --  how service_healer.py restarts each service if it crashes.
+# One line per service:   <port>   <restart command>
+#
+# RULES:
+#   * Use a command that KEEPS your data (flags live in the data!):
+#       docker compose -f /path/to/docker-compose.yml restart          <- good, keeps data
+#       docker compose -f /path/to/docker-compose.yml up -d <service>   <- good
+#   * NEVER use 'down -v' or anything that deletes volumes -- the healer will refuse it anyway.
+#   * A port with NO line here = the healer only alerts you (it won't guess a command).
+#
+# Fill these in on game day once you know your ports and compose files. Examples (edit, then
+# remove the leading '#'):
+#
+# 8080   docker compose -f /root/svc1/docker-compose.yml restart
+# 1337   docker compose -f /root/svc2/docker-compose.yml restart web
+# 5000   docker compose -f /root/svc3/docker-compose.yml up -d

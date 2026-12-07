@@ -1,0 +1,6 @@
+# One Python regex per line (matched against raw client bytes). Reloaded live.
+# Add a rule only after you SAW the attack in traffic, and test with --dry-run first:
+# a rule that also matches the checker costs you SLA points every tick.
+#
+# {{RULE_1}}
+# {{RULE_2}}
