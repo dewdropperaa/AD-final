@@ -206,31 +206,28 @@ def backups_view(ctx):
 
 
 def rules_view(ctx):
-    def block(title, what, path, add, check):
-        lines = rule_lines(path)
-        trs = ""
-        for n, text in lines:
-            err = check(text)
-            trs += (f"<tr{' class=hit' if err else ''}><td class=dim>{n}</td><td>{cmd(text)}</td>"
-                    f"<td>{'<span class=leak>not a valid regex: ' + E(err) + '</span>' if err else ''}</td></tr>")
-        body = f"<table><tr><th>Line</th><th>Rule</th><th>Problem</th></tr>{trs}</table>" if lines else "<p class=dim>no rules yet</p>"
-        return (f"<h2>{title}</h2><p>{what}</p>{body}"
-                f"<p>To add one: {cmd(add)}</p><p class=dim>File: {cmd(path)}</p>")
-
-    def bad_regex(text):
-        try:
-            re.compile(text.encode())  # the proxy matches raw client bytes
-        except (re.error, ValueError) as e:
-            return str(e)
-
-    d = os.path.join(ctx.kit, "defense")
-    return (block("Firewall strings", "The firewall resets any connection that contains one of these exact strings.",
-                  os.path.join(d, "block_patterns.txt"), "sudo defense/block.sh '<string>'", lambda t: None)
-            + block("Filter proxy patterns", "The filter proxy drops any request whose raw bytes match one of these regexes, and reloads the file live.",
-                    os.path.join(d, "rules.txt"), "defense/block.sh --proxy '<regex>'", bad_regex)
-            + f"<div class=next><b>To undo the last rule</b>{cmd('defense/block.sh --undo')} removes the last line of each file. "
-              "A rule that also matches the checker costs points every round, so watch the scoreboard for one round after adding one.</div>"
-            + f"<p>This page shows the rule files only. To see what the firewall is doing right now, use a terminal: {cmd('sudo defense/firewall.sh status')}</p>")
+    hints_path = os.path.join(ctx.log_dir, "patch-hints.txt")
+    try:
+        with open(hints_path) as fh:
+            lines = [(n, l.rstrip("\n")) for n, l in enumerate(fh, 1) if l.strip()]
+    except OSError:
+        lines = []
+    trs = ""
+    for n, text in lines:
+        trs += f"<tr><td class=dim>{n}</td><td>{cmd(text)}</td></tr>"
+    body = f"<table><tr><th>Line</th><th>Hint</th></tr>{trs}</table>" if lines else "<p class=dim>no hints yet</p>"
+    return (f"<h2>Patch hints</h2>"
+            f"<p>GCC Dubai 2026 Rules §8.11 forbid changing iptables/nftables on the vulnbox, and Rules §6.3/§8.9 forbid "
+            f"a sidecar WAF or filter proxy. So this kit no longer blocks attacks at the network layer. Instead, when Traffic finds a "
+            f"stolen flag, the kit records the attack string here so the service owner patches the matching request shape in the "
+            f"service code (Rules §6.2 — input validation is explicitly allowed when it preserves normal functionality).</p>"
+            f"{body}"
+            "<p>To add one: " + cmd("defense/block.sh '<string>'") + "</p>"
+            f"<p>To remove the last one: {cmd('defense/block.sh --undo')}</p>"
+            f"<p class=dim>File: {cmd(hints_path)}</p>"
+            f"<div class=next><b>What to do with a hint</b>Patch the service with {cmd('defense/deploy_patch.sh DIR PATCH PORT RESTART')} "
+            f"so the port stays up and the checker keeps seeing OK.</div>"
+            f"<p>To check iptables status (read-only): {cmd('sudo defense/firewall.sh status')}</p>")
 
 
 def plain_job(line):
@@ -316,7 +313,7 @@ if __name__ == "__main__":
         b = pages["backups_empty"] = render({"view": ["backups"]}, ctx)[1]
         assert "No backups yet" in b and "defense/backup.sh save" in b and "No backup yet for the service folder" in b
         r = pages["rules_empty"] = render({"view": ["rules"]}, ctx)[1]
-        assert r.count("no rules yet") == 2 and "sudo defense/firewall.sh status" in r
+        assert "no hints yet" in r and "sudo defense/firewall.sh status" in r
 
         # crontab that prints nothing, then one with the kit's two jobs plus an unrelated one
         fake = os.path.join(tmp, "bin", "crontab")
@@ -344,14 +341,12 @@ if __name__ == "__main__":
         open(envf, "a").write('GAMESERVER_IP="10.0.0.1"\nSUBMIT_URL="http://x"\n')
         assert "Config complete" in render({}, ctx)[1]
 
-        # rules
-        open(os.path.join(kit, "defense", "block_patterns.txt"), "w").write("# comment\n\n<script>evil\n")
-        open(os.path.join(kit, "defense", "rules.txt"), "w").write("# {{RULE_1}}\nunion\\s+select\n(unclosed\n")
+        # patch hints
+        open(os.path.join(tmp, "patch-hints.txt"), "w").write("# a header line\n\n2026-12-12T13:05:00Z  <script>evil\n")
         r = pages["rules"] = render({"view": ["rules"]}, ctx)[1]
-        assert "no rules yet" not in r and "&lt;script&gt;evil" in r and "{{RULE_1}}" not in r
-        assert r.count("not a valid regex") == 1 and "<td class=dim>3</td><td><code>(unclosed</code>" in r
-        for needle in ("sudo defense/block.sh '<string>'", "defense/block.sh --proxy '<regex>'", "defense/block.sh --undo"):
-            assert cmd(needle) in r, needle
+        assert "no hints yet" not in r and "&lt;script&gt;evil" in r
+        for needle in ("defense/block.sh &#x27;&lt;string&gt;&#x27;", "defense/block.sh --undo"):
+            assert needle in r, needle
 
         # backups
         for i, name in enumerate(("svc1-101500.tgz", "svc1-prepatch-102000.tgz", "other-103000.tgz", "<i>x-104000.tgz")):

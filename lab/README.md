@@ -16,7 +16,7 @@ Drills
 4. Code review: `python3 defense/code_scan.py lab/` then find the bug by reading `notes_service.py`.
 5. Traffic (needs root): `sudo -E defense/pcap_capture.sh lo`, then
    `python3 defense/pcap_search.py pcaps/*.pcap --flag-out --grep '^GET /note/' --show`.
-6. Filter proxy: `python3 defense/filter_proxy.py --listen 8001 --upstream 127.0.1.2:8000 --dry-run`.
+6. Patch hint: `defense/block.sh "<string the exploit sends>"`; the owner reads `logs/patch-hints.txt` and patches the service code (Rules §6.2). The old filter_proxy sidecar is disabled under GCC Dubai 2026 Rules §6.3/§8.9.
 
 On loopback every client appears as 127.0.0.1, the same as an event that NATs all traffic through
 one router: you cannot tell checker from attacker by address, only by request shape.

@@ -33,9 +33,7 @@ RULES = [(s, re.compile(r)) for s, r in RULES]
 # (pattern, why, do). Groups from the pattern fill {1} {2} ... in both texts. First match wins.
 HINTS = [(re.compile(a), b, c) for a, b, c in [
     (r"LEAK .*IP \S+\.(\d+) > (\S+)\.\d+:", "a flag left service port {1} towards {2}: that client is reading flags through a bug (under NAT this can also be the checker)",
-     "defense/pcap_search.py pcaps/*.pcap --flag-out --port {1} --show   -> shows the request and its nature; then defense/block.sh '<bytes unique to it>' and patch"),
-    (r"FLAG-OUT (\S+)", "a flag was sent to {1} through the filter proxy", "defense/pcap_search.py pcaps/*.pcap --flag-out --show ; then defense/block.sh --proxy '<regex>'"),
-    (r"(WOULD-)?BLOCK (\S+) rule=(.*)", "filter rule {3} matched traffic from {2}", "watch the scoreboard one tick: if SLA drops the rule also hits the checker -> delete that line from defense/rules.txt"),
+     "defense/pcap_search.py pcaps/*.pcap --flag-out --port {1} --show   -> shows the request; then defense/block.sh '<bytes unique to it>' (patch hint) and patch the service code"),
     (r":(\d+) DOWN", "service on port {1} is not answering: SLA is being lost every tick", "restart the service; if a patch broke it: defense/backup.sh list ; defense/backup.sh restore <tgz> <dir>"),
     (r":(\d+) MUMBLE", "port {1} answers but the functional check fails: the checker will fail too", "undo the last patch or filter rule for this service; check its logs"),
     (r"NEW LISTENER (\S+)", "a new port opened on this box at {1}: a bind shell or backdoor unless you just started something", "sudo ss -tlnp | grep '{1}'   -> gives the pid ; ps -fp <pid> ; kill <pid>"),

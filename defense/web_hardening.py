@@ -70,7 +70,8 @@ def render(q, ctx):
         return "Hardening", (
             "<h1>Hardening</h1><h3>No hardening report yet</h3>"
             "<p>Hardening backs up every service, then applies the protections that cannot break a service or lock you out: "
-            "safe kernel settings, key-only SSH and the firewall. Everything it will not decide alone is listed here with the exact command for a person to run.</p>"
+            "safe kernel settings and key-only SSH. It does NOT touch iptables (Rules §8.11) or install any sidecar proxy (§6.3). "
+            "Everything else is listed here with the exact command for a person to run.</p>"
             f"<div class=next><b>Run this in a terminal</b><code>{RERUN}</code></div>")
     steps, audit, summary = parse(text)
     items = [(s, it) for s in steps for it in s["items"]]
@@ -94,11 +95,11 @@ def render(q, ctx):
     elif after == "up":
         svc = "A service was down before hardening and answers now."
     else:
-        svc = "A service was already down before hardening, so the firewall was not applied."
+        svc = "A service was already down before hardening."
     out.append(f"<p>{n['done']} done, {n['skipped']} skipped, {n['todo']} need a person. {svc} <span class=dim>Report written {E(when)}.</span></p>")
     if before == "up" and after != "up" and "done" in summary:
-        out.append("<div class='next urgent'><b>A service went down during hardening</b>Remove the firewall rules, then look at the backups: "
-                   "<code>defense/firewall.sh flush</code> <code>defense/backup.sh list</code></div>")
+        out.append("<div class='next urgent'><b>A service went down during hardening</b>Look at the backups: "
+                   "<code>defense/backup.sh list</code>, then restore code with <code>defense/backup.sh restore &lt;tgz&gt; &lt;dir&gt;</code>.</div>")
     if minutes > 30:
         out.append(f"<div class=next><b>This report is older than 30 minutes</b>The machine may have changed since. Run it again in a terminal: <code>{RERUN}</code></div>")
 

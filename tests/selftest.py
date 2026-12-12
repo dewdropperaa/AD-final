@@ -3,7 +3,7 @@
 
   python3 tests/selftest.py
 """
-import http.server, json, os, socket, sqlite3, subprocess, sys, tempfile, threading, time
+import http.server, importlib.util, json, os, socket, sqlite3, subprocess, sys, tempfile, threading, time
 from pathlib import Path
 
 KIT = Path(__file__).resolve().parent.parent
@@ -82,7 +82,7 @@ subprocess.run([PY, KIT / "offense/submitter.py", "--once", "--db", db, "--url",
 assert sqlite3.connect(db).execute("SELECT status FROM flags").fetchone()[0] == "accepted"
 step("submitter: retry on outage, then accepted")
 
-# 4. filter proxy: clean traffic passes, rule match is cut, dry-run only logs
+# 4. filter_proxy.py refuses to run (Rules §6.3/§8.9: no sidecar inbound filter)
 def echo_server():
     s = socket.socket(); s.bind(("127.0.0.1", 0)); s.listen()
     def loop():
@@ -103,25 +103,9 @@ def talk(port, payload):
 
 
 eport = echo_server()
-rules = tmp / "rules.txt"; rules.write_text("# c\nEVIL\\d+\n")
-procs = []
-for dry in (False, True):
-    lp = free_port()
-    cmd = [PY, KIT / "defense/filter_proxy.py", "--listen", str(lp), "--upstream", f"127.0.0.1:{eport}",
-           "--rules", rules, "--log", tmp / f"proxy{dry}.log", "--trusted", ""] + (["--dry-run"] if dry else [])
-    procs.append(subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
-    for _ in range(50):
-        try:
-            socket.create_connection(("127.0.0.1", lp), timeout=0.2).close(); break
-        except OSError:
-            time.sleep(0.1)
-    assert talk(lp, b"hello") == b"hello"
-    assert talk(lp, b"x EVIL42 y") == (b"x EVIL42 y" if dry else b"")
-    log = (tmp / f"proxy{dry}.log").read_text()
-    assert ("WOULD-BLOCK" if dry else "BLOCK 127.0.0.1") in log, log
-for p in procs:
-    p.terminate()
-step("filter_proxy: pass / block / dry-run")
+r = subprocess.run([PY, KIT / "defense/filter_proxy.py"], capture_output=True, text=True)
+assert r.returncode == 1 and "REFUSED" in r.stderr and "Rules" in r.stderr, (r.returncode, r.stderr)
+step("filter_proxy: refuses to run under GCC Dubai 2026 rules")
 
 # 5. monitor exit code
 assert subprocess.run([PY, KIT / "defense/monitor.py", "--once", "--host", "127.0.0.1", "--ports", str(eport),
@@ -139,6 +123,21 @@ r = subprocess.run([PY, KIT / "defense/code_scan.py", src], capture_output=True,
 assert r.returncode == 1 and "bad.py:3" in r.stdout and "bad.py:4" in r.stdout and "bad.php:1" in r.stdout, r.stdout
 assert "good.py" not in r.stdout
 step("code_scan: hits and no false hit on clean file")
+
+# 6b. Untrusted JSON rejects the reserved type tag at any nesting depth.
+json_guard_spec = importlib.util.spec_from_file_location(
+    "json_hardening", KIT / "defense/hardening-snippets/json_hardening.py")
+json_guard = importlib.util.module_from_spec(json_guard_spec)
+json_guard_spec.loader.exec_module(json_guard)
+assert json_guard.loads_untrusted('{"ok":[1,{"name":"safe"}]}') == {"ok": [1, {"name": "safe"}]}
+for document in ('{"__type__":"X"}', '{"outer":{"__type__":"X"}}', '[{"__type__":"X"}]'):
+    try:
+        json_guard.loads_untrusted(document)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError(f"untrusted type tag accepted: {document}")
+step("json hardening: accepts ordinary JSON, rejects top-level and nested __type__")
 
 # 7. deploy_patch: good patch stays; a breaking patch is undone WITHOUT touching data (flags stored since stay)
 svc = tmp / "svc"; svc.mkdir(); (svc / "v.txt").write_text("v1\n"); (svc / "data").mkdir(); (svc / "data/flags.txt").write_text("FLAG_OLD\n")
@@ -396,20 +395,27 @@ got = dict(sqlite3.connect(db2).execute("SELECT exploit||':'||status, COUNT(*) F
 assert got == {"noisy:accepted": 1, "noisy:pending": 9, "quiet:accepted": 1, "quiet:expired": 1}, got
 step("submitter: expired flags dropped, batch shared fairly between exploits")
 
-# 11b. filter proxy also matches the URL-decoded form of a request
-rules2 = tmp / "rules2.txt"; rules2.write_text("\\.\\./\\.\\./\n")
-lp = free_port()
-pr = subprocess.Popen([PY, KIT / "defense/filter_proxy.py", "--listen", str(lp), "--upstream", f"127.0.0.1:{eport}",
-                       "--rules", rules2, "--log", tmp / "proxy2.log", "--trusted", ""], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-for _ in range(50):
-    try:
-        socket.create_connection(("127.0.0.1", lp), timeout=0.2).close(); break
-    except OSError:
-        time.sleep(0.1)
-assert talk(lp, b"GET /?f=ok") == b"GET /?f=ok"
-assert talk(lp, b"GET /?f=%2e%2e%2f%2e%2e%2fetc") == b""
-pr.terminate()
-step("filter_proxy: encoded variant of a blocked pattern is cut too")
+# 11b. block.sh writes a patch hint to logs/patch-hints.txt (no iptables, no proxy under Rules §6.3/§8.11)
+bk_env = dict(os.environ, LOG_DIR=str(tmp / "bklogs"))
+(tmp / "bklogs").mkdir(exist_ok=True)
+assert subprocess.run(["bash", KIT / "defense/block.sh", "SELECT * FROM users"], env=bk_env, capture_output=True, text=True).returncode == 0
+hints = (tmp / "bklogs/patch-hints.txt").read_text()
+assert "SELECT * FROM users" in hints, hints
+# a short pattern is refused: it would also match normal traffic
+r = subprocess.run(["bash", KIT / "defense/block.sh", "abc"], env=bk_env, capture_output=True, text=True)
+assert r.returncode == 1 and "too short" in r.stdout
+# --proxy mode is accepted but ignored (so old shortcuts do not surprise anyone)
+r = subprocess.run(["bash", KIT / "defense/block.sh", "--proxy", "EVIL\\d+"], env=bk_env, capture_output=True, text=True)
+assert r.returncode == 0 and "forbidden" in r.stderr, (r.returncode, r.stderr)
+assert "EVIL\\d+" in (tmp / "bklogs/patch-hints.txt").read_text()
+# --undo removes the last hint
+subprocess.run(["bash", KIT / "defense/block.sh", "--undo"], env=bk_env, check=True, capture_output=True)
+assert "EVIL" not in (tmp / "bklogs/patch-hints.txt").read_text()
+# firewall.sh apply/confirm are refused
+for sub in ("apply", "confirm"):
+    r = subprocess.run(["bash", KIT / "defense/firewall.sh", sub], capture_output=True, text=True)
+    assert r.returncode == 1 and "REFUSED" in r.stderr, (sub, r.returncode, r.stderr)
+step("block.sh writes patch hints; firewall.sh apply refuses under GCC Dubai 2026 rules")
 
 # 11c. traffic review UI: loopback only, token required, hostile bytes escaped, port released on exit
 evil = b"GET /?x=<script>alert(1)</script> HTTP/1.1\r\n\r\n"
@@ -515,7 +521,7 @@ try:
     url = ui.stdout.readline().split()[-1]
     post = lambda path, body="": urllib.request.urlopen(urllib.request.Request(url + path, data=body.encode()), timeout=10)
     acts = get(url + "actions")
-    assert "Run the health check" in acts and "Block this string in the firewall" in acts and "/run/harden" in acts
+    assert "Run the health check" in acts and "Record a patch hint for the service owner" in acts and "/run/harden" in acts
     for bad in ("run/nosuchaction", "run/..%2f..%2fbin%2fsh"):
         try:
             post(bad); raise AssertionError("unknown action accepted")
@@ -620,4 +626,4 @@ finally:
 step("lab: practice game end to end (flag ids -> exploit -> submit -> scoreboard), patched team immune")
 
 
-print("\nALL PASSED  (root-only scripts are not covered here: firewall, harden*, flag_watch, pcap_capture)")
+print("\nALL PASSED  (root-only scripts are not covered here: harden*, flag_watch, pcap_capture)")

@@ -46,10 +46,10 @@ set -a; source lab/lab.env; set +a    # practice lab
 |---|---|
 | Monitor says **DOWN** after your patch | wait — `deploy_patch.sh` auto-reverts dead ports. If it didn't: `defense/backup.sh restore backups/<svc>-prepatch-*.tgz <svc_dir>` |
 | Monitor says **DOWN**, no recent patch | check container: `docker compose -f <svc>/docker-compose.yml logs --tail=100`; restart: `docker compose -f <svc>/docker-compose.yml restart <container>` |
-| Monitor says **MUMBLE** | undo last block: `defense/block.sh --undo`; undo last patch: `defense/backup.sh restore ...`; check: `tail logs/checker_probe.log` |
+| Monitor says **MUMBLE** | undo last patch: `defense/backup.sh restore ...`; check: `tail logs/checker_probe.log` |
 | Checker says **CORRUPT** | **DO NOT restore data.** `tail -n 200 logs/checker_probe.log`, fix code only, let new flags land. Verify: `PROBE=1 python3 defense/checker_probe.py --once --port <port>` |
 | flag_watch fires | `defense/pcap_search.py pcaps/*.pcap --flag-out --since 10m --show` |
-| watch_host: new listener | `ss -lntup`; `kill -9 <pid>`; `rm -f <path>`; `defense/block.sh <source-ip>` |
+| watch_host: new listener | `ss -lntup`; `kill -9 <pid>`; `rm -f <path>`; record a patch hint with `defense/block.sh "<string unique to the attack>"` then patch the service |
 | watch_host: new cron | `crontab -l; ls /etc/cron.*`; remove entry; `service cron restart` |
 | watch_host: changed service file | compare `backups/`; if tampered: `defense/backup.sh restore <tgz> <dir>` |
 | watch_host: new login | `last -n 10`; rotate root password if unknown |
@@ -70,21 +70,17 @@ set -a; source lab/lab.env; set +a    # practice lab
 
 ---
 
-## 5. Firewall / blocking
+## 5. Patch hints (firewall / sidecar WAF are disabled under Rules §8.11, §6.3, §8.9)
 
 | Situation | Command |
 |---|---|
-| Dry-run a block | `defense/block.sh --dry '<string>'` |
-| Block attack string (auto-revert 60 s) | `defense/block.sh '<string>'` |
-| Keep the block | `defense/block.sh confirm` |
-| Undo last block | `defense/block.sh --undo` |
-| Regex block in the proxy | `defense/block.sh --proxy '<regex>'` |
-| Full firewall policy (auto-revert 60 s) | `defense/firewall.sh apply` |
-| Keep firewall policy | `defense/firewall.sh confirm` |
-| Firewall status | `defense/firewall.sh status` |
-| Allow one IP | `defense/firewall.sh allow <ip>` |
-| We locked ourselves out | wait 60 s, OR `defense/firewall.sh allow $GAMESERVER_IP $ADMIN_IPS; defense/firewall.sh apply` |
-| Panic — clear everything | `sudo iptables -F; sudo iptables -X; sudo iptables -P INPUT ACCEPT; sudo iptables -P OUTPUT ACCEPT` |
+| Record a patch hint for the service owner | `defense/block.sh '<string>'` (appends to `logs/patch-hints.txt`; no iptables, no proxy) |
+| Remove the last hint | `defense/block.sh --undo` |
+| See all hints | `defense/block.sh --list` |
+| Patch the service (where defence actually happens) | see §4 Patching above; validate inputs in the service code (Rules §6.2) |
+| Firewall status (read-only) | `sudo defense/firewall.sh status` |
+| Remove any leftover ADCTF chains this kit may have added | `sudo defense/firewall.sh flush` |
+| Why no live block? | Rules §8.11 forbids iptables changes on the vulnbox; §6.3 and §8.9 forbid a sidecar WAF. Penalty: 10 min team suspension, disqualification if kept after being told. |
 
 ---
 

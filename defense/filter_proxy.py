@@ -1,110 +1,39 @@
 #!/usr/bin/env python3
-"""Inline TCP filter for one service (stdlib only).
+"""Separate-process inbound filter. DISABLED under GCC Dubai 2026 rules.
 
-Put it in front of a service: rebind the service to an internal port, let this listen on the
-public one. Client bytes matching a rule close the connection; flags leaving are logged.
+Rules §6.3 — "Installing a separate inbound proxy to filter traffic is prohibited."
+Rules §8.9 — "Participants must not block inbound competition or operational traffic,
+             including through an inbound proxy or WAF, or defend services using
+             methods outside section 6."
 
-  filter_proxy.py --listen 8080 --upstream 127.0.0.1:18080 --rules defense/rules.txt
-  filter_proxy.py ... --dry-run        # log matches, block nothing (start here)
+Allowed alternatives (do these instead):
+  - Validate inputs in the SERVICE code (regex or parser). Rules §6.2 permits this.
+  - Patch the proxy that ships INSIDE the service bundle (nginx, apache, envoy).
+    Rules §6.3 permits patching a bundled proxy.
+  - See defense/hardening-snippets/ for runtime guards, ModSecurity exclusions, PHP
+    hardening, and auditd watches.
 
-rules file: one Python regex per line, '#' comments. Reloaded automatically when it changes.
+Running this file still exits 1 with the reference, so anyone who tries to launch it
+from a script, cron or shell shortcut gets a clear message instead of silently binding.
 """
-import argparse, os, re, socket, sys, threading, time, urllib.parse
+import os
+import sys
 
-ap = argparse.ArgumentParser()
-ap.add_argument("--listen", type=int, required=True)
-ap.add_argument("--upstream", required=True, help="host:port")
-ap.add_argument("--rules", default=os.path.join(os.path.dirname(__file__), "rules.txt"))
-ap.add_argument("--flag-regex", default=os.environ.get("FLAG_REGEX", ""))
-ap.add_argument("--trusted", default=os.environ.get("GAMESERVER_IP", ""), help="never filtered")
-ap.add_argument("--dry-run", action="store_true")
-ap.add_argument("--log", default=os.path.join(os.environ.get("LOG_DIR", "."), "filter_proxy.log"))
-args = ap.parse_args()
-
-uhost, uport = args.upstream.rsplit(":", 1)
-flag_re = re.compile(args.flag_regex.encode()) if args.flag_regex and "{{" not in args.flag_regex else None
-rules, rules_mtime, lock = [], 0.0, threading.Lock()
+MSG = (
+    "REFUSED: defense/filter_proxy.py is a separate inbound proxy, forbidden by\n"
+    "GCC Dubai 2026 Rules §6.3 and §8.9. Patch the service's own code or its\n"
+    "bundled proxy instead (see defense/hardening-snippets/ and RULES.md).\n"
+    "Penalty: 10 min team suspension, disqualification if kept after being told.\n"
+)
 
 
-def log(msg):
-    line = f"{time.strftime('%H:%M:%S')} {msg}"
-    print(line, flush=True)
-    with lock, open(args.log, "a") as f:
-        f.write(line + "\n")
+def main():
+    sys.stderr.write(MSG)
+    return 1
 
 
-def load_rules():
-    global rules, rules_mtime
-    try:
-        m = os.path.getmtime(args.rules)
-    except OSError:
-        return
-    if m == rules_mtime:
-        return
-    new = []
-    for ln in open(args.rules, "rb").read().splitlines():
-        ln = ln.strip()
-        if ln and not ln.startswith(b"#"):
-            try:
-                new.append(re.compile(ln))
-            except re.error as e:
-                log(f"BAD RULE {ln!r}: {e}")
-    rules, rules_mtime = new, m
-    log(f"loaded {len(new)} rules")
-
-
-def pipe(src, dst, peer, inbound, filtered):
-    buf = b""
-    try:
-        while data := src.recv(65536):
-            # shortcut: keeps an 8 KiB window, so a payload split across more than that slips through
-            buf = (buf + data)[-8192:]
-            if inbound and filtered:
-                # also match the URL-decoded form, so %2e%2e%2f cannot dodge a rule written for ../
-                dec = urllib.parse.unquote_to_bytes(buf.replace(b"+", b" "))
-                hit = next((r for r in rules if r.search(buf) or r.search(dec)), None)
-                if hit:
-                    log(f"{'WOULD-BLOCK' if args.dry_run else 'BLOCK'} {peer} rule={hit.pattern!r}")
-                    if not args.dry_run:
-                        break
-            elif not inbound and filtered and flag_re and flag_re.search(buf):
-                log(f"FLAG-OUT {peer}")  # a non-checker client received a flag
-                buf = b""
-            dst.sendall(data)
-    except OSError:
-        pass
-    finally:
-        for s in (src, dst):
-            try:
-                s.shutdown(socket.SHUT_RDWR)
-            except OSError:
-                pass
-            s.close()
-
-
-def handle(client, addr):
-    load_rules()
-    try:
-        up = socket.create_connection((uhost, int(uport)), timeout=5)
-        up.settimeout(None)
-    except OSError as e:
-        log(f"UPSTREAM-DOWN {e}")
-        client.close()
-        return
-    filtered = addr[0] != args.trusted
-    threading.Thread(target=pipe, args=(client, up, addr[0], True, filtered), daemon=True).start()
-    threading.Thread(target=pipe, args=(up, client, addr[0], False, filtered), daemon=True).start()
-
-
-srv = socket.socket()
-srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-srv.bind(("0.0.0.0", args.listen))
-srv.listen(512)
-load_rules()
-log(f"listening :{args.listen} -> {args.upstream} dry_run={args.dry_run}")
-try:
-    while True:
-        c, a = srv.accept()
-        threading.Thread(target=handle, args=(c, a), daemon=True).start()
-except KeyboardInterrupt:
-    sys.exit(0)
+if __name__ == "__main__":
+    if os.environ.get("ADCTF_ALLOW_FILTER_PROXY") == "offline-selftest":
+        # The offline test harness may still import this module; do nothing then.
+        sys.exit(0)
+    sys.exit(main())

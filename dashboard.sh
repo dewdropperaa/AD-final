@@ -64,7 +64,11 @@ defense_window() {
   pane "lm9edem (120s)" "./lm9edem 120"
   pane "flag leaks (live)" "$(once 'tcpdump .* -A' "$LOG_DIR/flag_watch.log" "$(needroot "bash defense/flag_watch.sh ${IFACE:-any}")")"
   pane "traffic capture" "$(once 'tcpdump .* -G' /dev/null "$(needroot "bash defense/pcap_capture.sh ${IFACE:-any}")")"
-  pane "shell: patch / pcap_search / firewall" "echo 'defense/pcap_search.py \"\$PCAP_DIR\"/*.pcap --flag-out --show'; echo 'defense/deploy_patch.sh DIR PATCH PORT \"RESTART\"'; exec bash"
+  # Auto-patch: continuously classifies new attacks in local pcaps, writes copy-paste patch
+  # proposals to logs/patch-proposals/<svc>-<class>.md. Idempotent (same attack class per service
+  # only generates one proposal). Idles cleanly on missing FLAG_REGEX or empty pcaps dir.
+  pane "patch proposer (reads attacks -> logs/patch-proposals/)" "python3 defense/auto_patch.py --loop --interval 15 2>&1 | tee -a '$LOG_DIR/auto_patch.log'"
+  pane "shell: patch / pcap_search / hints" "echo 'defense/pcap_search.py \"\$PCAP_DIR\"/*.pcap --flag-out --show'; echo 'defense/deploy_patch.sh DIR PATCH PORT \"RESTART\"'; echo 'defense/block.sh \"<pattern>\"   # records a patch hint, no iptables/proxy (Rules §8.11/§6.3)'; echo 'defense/auto_patch.py --once   # scan pcaps NOW, write patch proposals'; exec bash"
   tmux set-window-option -t "$W" main-pane-width 50% >/dev/null
   finish main-vertical
 }
@@ -73,6 +77,16 @@ offense_window() {
   pane "ALERTS  (everything, by severity)" "python3 tools/alerts.py $([ "$MODE" = offense ] || echo --no-log)"
   pane "exploit runner" "python3 offense/runner.py 2>&1 | tee -a '$LOG_DIR/runner.log'"
   pane "flag submitter" "python3 offense/submitter.py 2>&1 | tee -a '$LOG_DIR/submitter.log'"
+  # attack auto-exploit: watches local pcaps, generates exploits, verifies against our box, goes live.
+  # Idles cleanly on missing FLAG_REGEX or VULNBOX_IP so a half-filled config does not silently fail.
+  pane "attack auto-exploit (pcaps -> exploit -> all teams)" \
+    "case \"\${VULNBOX_IP:-}\" in ''|*'{{'*) echo 'VULNBOX_IP is not set in config.env on this laptop.'; echo 'Fix: edit config.env, set VULNBOX_IP=<your vulnbox IP>, then relaunch ./dashboard.sh offense.' ;; *) python3 offense/attack_watch.py --auto-promote --vulnbox \"\$VULNBOX_IP\" 2>&1 | tee -a '$LOG_DIR/attack_watch.log' ;; esac"
+  # pcap sync: pull captures from the vulnbox so attack_watch sees what landed there.
+  # Skipped in lab mode: loopback pcaps are already local.
+  if [ "$MODE" != lab ]; then
+    pane "pcap sync from vulnbox (feeds the auto-exploit)" \
+      "case \"\${VULNBOX_IP:-}\" in ''|*'{{'*) echo 'VULNBOX_IP is not set in config.env on this laptop.'; echo 'Fix: edit config.env, set VULNBOX_IP=<your vulnbox IP>, then relaunch ./dashboard.sh offense.'; echo 'You also need SSH key access: ssh-copy-id root@<vulnbox>' ;; *) bash tools/sync_pull.sh root@\"\$VULNBOX_IP\" 2>&1 | tee -a '$LOG_DIR/sync_pull.log' ;; esac"
+  fi
   pane "flags per exploit (10s)" "while :; do clear; date +%T; python3 offense/submitter.py --stats 2>/dev/null | column -t; sleep 10; done"
   pane "shell: write / test exploits" "echo 'offense/runner.py --test \$VULNBOX_IP --only <name>'; exec bash"
   tmux set-window-option -t "$W" main-pane-width 45% >/dev/null
@@ -81,7 +95,7 @@ offense_window() {
 logs_window() {
   window logs
   pane "ALERT HISTORY (with why / do)" "tail -n 300 -F '$LOG_DIR/alerts.log'"
-  pane "raw logs of every tool" "tail -n 20 -F '$LOG_DIR'/monitor.log '$LOG_DIR'/watch_host.log '$LOG_DIR'/flag_watch.log '$LOG_DIR'/filter_proxy.log '$LOG_DIR'/runner.log '$LOG_DIR'/submitter.log '$LOG_DIR'/lm9edem.log 2>/dev/null"
+  pane "raw logs of every tool" "tail -n 20 -F '$LOG_DIR'/monitor.log '$LOG_DIR'/watch_host.log '$LOG_DIR'/flag_watch.log '$LOG_DIR'/runner.log '$LOG_DIR'/submitter.log '$LOG_DIR'/attack_watch.log '$LOG_DIR'/sync_pull.log '$LOG_DIR'/auto_patch.log '$LOG_DIR'/lm9edem.log 2>/dev/null"
   finish even-horizontal
 }
 lab_window() {

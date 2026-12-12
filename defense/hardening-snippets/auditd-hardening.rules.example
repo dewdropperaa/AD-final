@@ -1,0 +1,12 @@
+# Replace paths with existing directories discovered on the host. A `dir=` filter watches
+# changes below the directory; paths must be literal and auditd must be enabled.
+-a always,exit -F arch=b64 -F dir=/usr/local/lib/python3.12/site-packages -F perm=wa -k py-site-packages
+-a always,exit -F arch=b64 -F dir=/usr/local/bundle/gems -F perm=wa -k ruby-gems
+-a always,exit -F arch=b64 -F dir=/var/www/html -F perm=wa -k php-webroot
+
+# Replace euid=33 if the web server account has a different numeric UID.
+# This records all executions by that account so aliases/symlinks cannot evade a per-path rule;
+# inspect the EXECVE record for /bin/sh, bash, python, nc, and unexpected child processes.
+-a always,exit -F arch=b64 -S execve -F euid=33 -k webserver-exec
+# Remove this rule if the kernel does not support 32-bit compatibility syscalls.
+-a always,exit -F arch=b32 -S execve -F euid=33 -k webserver-exec

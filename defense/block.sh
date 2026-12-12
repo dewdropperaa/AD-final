@@ -1,24 +1,44 @@
 #!/usr/bin/env bash
-# Block an attack by its content, right now.
-#   block.sh 'literal bytes'      firewall: add to block_patterns.txt and re-apply (needs root).
-#                                 Auto-reverts in 60 s unless you run: defense/firewall.sh confirm
-#   block.sh --proxy 'regex'      filter proxy: add to rules.txt (reloaded live, no root)
-#   block.sh --list | --undo      show rules / remove the last one added by this script
-# Content only, never by IP: under NAT every team and the checker share one address.
-set -euo pipefail
-D="$(cd "$(dirname "$0")" && pwd)"; F="$D/block_patterns.txt"
-[ "${1:-}" = --proxy ] && { F="$D/rules.txt"; shift; proxy=1; }
+# Record a patch hint for owners. Under GCC Dubai 2026 rules we cannot block an attack
+# with a firewall rule (§8.11) or a sidecar proxy (§6.3, §8.9). Instead, owners patch
+# the matching request shape INSIDE the service code (regex / parser check, §6.2).
+#
+# This script no longer touches iptables or any proxy. It just appends a timestamped
+# hint to logs/patch-hints.txt so the owner of the service picks it up.
+#
+#   block.sh 'literal bytes'      append a hint for the owner (no root needed)
+#   block.sh --list               show hints
+#   block.sh --undo               remove the last hint
+set -uo pipefail
+D="$(cd "$(dirname "$0")" && pwd)"
+LOG_DIR="${LOG_DIR:-$D/../logs}"; mkdir -p "$LOG_DIR"
+HINTS="$LOG_DIR/patch-hints.txt"
+
 case "${1:-}" in
-  --list) grep -vnE '^\s*(#|$)' "$D/block_patterns.txt" "$D/rules.txt" 2>/dev/null || echo "no rules"; exit 0 ;;
-  --undo) for f in "$D/block_patterns.txt" "$D/rules.txt"; do [ -s "$f" ] && sed -i '$ d' "$f" && echo "removed last line of $f"; done
-          [ "$(id -u)" = 0 ] && "$D/firewall.sh" apply; exit 0 ;;
-  "") sed -n '2,8p' "$0"; exit 1 ;;
+  --list)
+    [ -s "$HINTS" ] && cat "$HINTS" || echo "no hints yet in $HINTS"
+    exit 0 ;;
+  --undo)
+    [ -s "$HINTS" ] && { sed -i '$ d' "$HINTS"; echo "removed last hint from $HINTS"; } || echo "no hints to remove"
+    exit 0 ;;
+  --proxy)
+    echo "ignored: --proxy mode used a separate inbound filter, forbidden by Rules §6.3/§8.9." >&2
+    shift ;;
+  "") sed -n '2,13p' "$0"; exit 1 ;;
 esac
+
 pat="$1"
-# a short pattern will match normal requests too and cost SLA
+# a short pattern will match normal requests too; owners would spend SLA testing it
 [ "${#pat}" -ge 6 ] || { echo "pattern too short (<6 chars): it would also hit the checker"; exit 1; }
-printf '%s\n' "$pat" >> "$F"; echo "added to $F: $pat"
-if [ -n "${proxy:-}" ]; then echo "filter_proxy picks it up on the next connection (start it with --dry-run first to see what it would hit)"
-elif [ "$(id -u)" = 0 ]; then "$D/firewall.sh" apply
-else echo "now run: sudo -E $D/firewall.sh apply   then, after checking services still work:   sudo $D/firewall.sh confirm"; fi
-echo "watch the scoreboard for one tick; if SLA drops: $0 --undo"
+printf '%s  %s\n' "$(date -u +%FT%TZ)" "$pat" >> "$HINTS"
+cat <<MSG
+hint added to $HINTS
+
+  pattern: $pat
+
+Next step for the service owner (Rules §6.2):
+  1. Find where the service parses this input.
+  2. Reject the request there (regex, length check, type check).
+  3. Rebuild the container with defense/deploy_patch.sh so the port stays up.
+Do NOT add this pattern to an iptables rule or to a sidecar proxy.
+MSG

@@ -8,7 +8,7 @@ set -uo pipefail
 [ "$(id -u)" = 0 ] || { echo "run as root: sudo -E $0"; exit 1; }
 D="$(cd "$(dirname "$0")" && pwd)"; LOG_DIR="${LOG_DIR:-$D/../logs}"; mkdir -p "$LOG_DIR"
 R="$LOG_DIR/hardening-report.txt"; : > "$R"
-N=10; i=0; done_n=0; skip_n=0; human_n=0
+N=11; i=0; done_n=0; skip_n=0; human_n=0
 pbar()  { local n=$(( $1 * 30 / N )) k; for ((k=0;k<30;k++)); do [ $k -lt $n ] && printf '█' || printf '░'; done; }
 step()  { i=$((i+1)); printf '\n\033[1;36m%s\033[0m \033[1m[%d/%d] %s\033[0m\n' "$(pbar "$i")" "$i" "$N" "$1"; printf '\n[%d/%d] %s\n' "$i" "$N" "$1" >> "$R"; }
 ok()    { done_n=$((done_n+1));  printf '  \033[32mDONE\033[0m        %s\n' "$1"; echo "  DONE        $1" >> "$R"; }
@@ -53,9 +53,18 @@ for kv in net.ipv4.tcp_syncookies=1 kernel.dmesg_restrict=1 kernel.kptr_restrict
 done   # ip_forward is deliberately left alone: docker needs it
 
 step "SSH: key-only login"
+# Rules §8.10: must not change organiser-owned account settings. harden.sh --apply now refuses
+# to flip sshd_config to key-only unless ADCTF_SSH_LOCKDOWN=1 is set (opt-in after the briefing
+# confirms root is your account). Pass that through here when it is set in the environment.
 if [ -s /root/.ssh/authorized_keys ] && command -v sshd >/dev/null; then
-  bash "$D/harden.sh" --apply 2>&1 | sed -n '/Applying SSH/,$p' >> "$R"; ok "password login disabled (KEEP this session open and test a new login)"
-else human "no SSH key installed for root, so passwords stay enabled" "ssh-copy-id root@<box> from your laptop, then: $D/harden.sh --apply ; and run: passwd"; fi
+  ADCTF_SSH_LOCKDOWN="${ADCTF_SSH_LOCKDOWN:-0}" bash "$D/harden.sh" --apply 2>&1 | sed -n '/Applying SSH/,$p' >> "$R"
+  if [ "${ADCTF_SSH_LOCKDOWN:-0}" = 1 ]; then
+    ok "password login disabled (KEEP this session open and test a new login)"
+  else
+    human "SSH still allows passwords: set ADCTF_SSH_LOCKDOWN=1 only AFTER the briefing confirms root is your account (Rules §8.10)" \
+          "sudo ADCTF_SSH_LOCKDOWN=1 -E $D/harden.sh --apply   (and in the meantime: passwd)"
+  fi
+else human "no SSH key installed for root, so passwords stay enabled" "ssh-copy-id root@<box> from your laptop, then confirm at briefing root is yours, then: sudo ADCTF_SSH_LOCKDOWN=1 -E $D/harden.sh --apply ; and run: passwd"; fi
 
 step "Exposed databases, caches and unexpected ports"
 unexpected=$(comm -23 <(ext_listeners) <(printf '%s\n' ${SERVICE_PORTS:-} 22 | sort -u) | tr '\n' ' ')
@@ -65,16 +74,6 @@ else human "open ports that are not declared services: $unexpected" "$D/harden_d
 step "File permissions inside service directories"
 ww=0; for d in ${SERVICE_DIRS:-}; do ww=$((ww + $(find "$d" -xdev -type f -perm -0002 2>/dev/null | wc -l))); done
 [ "$ww" = 0 ] && ok "no world-writable files" || human "$ww world-writable file(s) (listed in the audit above)" "chmod o-w <file> once you know the service does not need to write it as another user"
-
-step "Firewall (content filter + flood limit + default-deny on non-service ports)"
-if ! command -v iptables >/dev/null; then skip "iptables not installed"
-elif [ -n "${unexpected// }" ]; then human "not applied: undeclared open ports ($unexpected) would be cut off" "fix step 5 first, then: $D/firewall.sh apply ; test ; $D/firewall.sh confirm"
-elif [ "$before" = down ]; then human "not applied: a service port was already down before hardening" "bring the services up, then: $D/firewall.sh apply ; test ; $D/firewall.sh confirm"
-else
-  bash "$D/firewall.sh" apply >> "$R" 2>&1; sleep 2
-  if ports_up; then bash "$D/firewall.sh" confirm >> "$R" 2>&1; ok "applied and confirmed: all service ports still answer (your current SSH session is kept)"
-  else bash "$D/firewall.sh" flush >> "$R" 2>&1; human "applied, a service stopped answering, rolled back" "check SERVICE_PORTS / NAT_MODE in config.env, then retry by hand"; fi
-fi
 
 step "Shared secrets (identical on every team's box)"
 sec=$(SERVICE_DIRS="${SERVICE_DIRS:-}" LOG_DIR="$LOG_DIR" timeout 60 python3 "$D/secrets_check.py" --report "$LOG_DIR/secrets-report.txt" 2>/dev/null | tail -1)
@@ -88,8 +87,38 @@ step "Source code review list"
 python3 "$D/code_scan.py" ${SERVICE_DIRS:-} --min med > "$LOG_DIR/code_scan.txt" 2>&1
 ok "$(grep -c '^\[HIGH\]' "$LOG_DIR/code_scan.txt") high / $(grep -c '^\[MED\]' "$LOG_DIR/code_scan.txt") medium lines to read first -> $LOG_DIR/code_scan.txt"
 
+step "PHP runtime version and configuration inventory"
+if command -v php >/dev/null 2>&1; then
+  if bash "$D/php-hardening.sh" --audit >> "$R" 2>&1; then
+    human "PHP settings were inventoried; changes are not automatic to protect service availability" "review $R, then run defense/php-hardening.sh --apply during a monitored maintenance window"
+  else
+    human "PHP runtime audit failed; no PHP configuration was changed" "inspect $R and run defense/php-hardening.sh --audit manually"
+  fi
+else
+  skip "PHP CLI not installed"
+fi
+
+step "Installed software CVE/version scan"
+if [ -x "$D/../offline/cve/trivy" ]; then
+  if timeout 900 bash "$D/../tools/cve_scan.sh" scan >> "$R" 2>&1 &&
+      [ -s "$LOG_DIR/cve-report.txt" ] &&
+      ! grep -q 'scan failed for ' "$LOG_DIR/cve-report.txt"; then
+    critical=$(grep -c '│ CRITICAL │' "$LOG_DIR/cve-report.txt" || true)
+    high=$(grep -c '│ HIGH     │' "$LOG_DIR/cve-report.txt" || true)
+    if [ "$critical" -eq 0 ] && [ "$high" -eq 0 ]; then
+      ok "offline CVE scan found no HIGH/CRITICAL packages"
+    else
+      human "$critical CRITICAL and $high HIGH vulnerable package finding(s) in $LOG_DIR/cve-report.txt" "review vendor advisories, update only affected packages, then validate each service with its checker before keeping the update"
+    fi
+  else
+    human "offline CVE scan failed or timed out; inspect $LOG_DIR/cve-report.txt" "refresh the scanner/database on a connected prep machine with tools/cve_scan.sh update, then retry tools/cve_scan.sh scan"
+  fi
+else
+  human "offline Trivy scanner/database is not installed; no package-version CVE scan was run" "on a connected prep machine run tools/cve_scan.sh update, copy offline/cve to the box, then run tools/cve_scan.sh scan"
+fi
+
 ports_up && after=up || after=down
 { printf '\n== SUMMARY ==\n%d done, %d skipped, %d need a human\nservices before: %s   after: %s\n' "$done_n" "$skip_n" "$human_n" "$before" "$after"
   echo "not covered by any script: the bugs inside the services (read code_scan.txt, patch with deploy_patch.sh)"; } | tee -a "$R"
-[ "$before" = up ] && [ "$after" = down ] && { printf '\033[1;31mA SERVICE WENT DOWN DURING HARDENING: defense/firewall.sh flush ; defense/backup.sh list\033[0m\n'; exit 2; }
+[ "$before" = up ] && [ "$after" = down ] && { printf '\033[1;31mA SERVICE WENT DOWN DURING HARDENING: defense/backup.sh list ; defense/deploy_patch.sh ...\033[0m\n'; exit 2; }
 echo "full report: $R"

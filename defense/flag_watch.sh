@@ -2,7 +2,7 @@
 # Alert when a flag leaves your box towards anyone except the gameserver = you are being exploited.
 # The printed line shows which service port leaked and to whom. Needs root + tcpdump.
 #   flag_watch.sh [iface]
-# shortcut: plaintext only; a service that speaks TLS needs the filter_proxy FLAG-OUT log instead.
+# shortcut: plaintext only. TLS services need in-service logging (filter_proxy is disabled under Rules §6.3/§8.9).
 set -euo pipefail
 : "${FLAG_REGEX:?set FLAG_REGEX}" "${VULNBOX_IP:?set VULNBOX_IP}" "${GAMESERVER_IP:?set GAMESERVER_IP}"
 tcpdump -i "${1:-any}" -nn -l -A "tcp and src host $VULNBOX_IP and not dst host $GAMESERVER_IP" 2>/dev/null |

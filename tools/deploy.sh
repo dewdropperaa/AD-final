@@ -35,9 +35,9 @@ main() {
   else miss python3 "not installed: the kit will not run (every tool is Python 3 or needs it)" python3 2; fi
   has tcpdump && ok tcpdump "$(tcpdump --version 2>&1 | head -1)" || miss tcpdump "no traffic capture, no flag-leak watcher, nothing to search after an attack" tcpdump 1
   has tmux && ok tmux "$(tmux -V)" || miss tmux "no tiled defense screen; the tools still run, one per SSH session" tmux 1
-  if has iptables; then ok firewall "iptables ($(iptables --version 2>/dev/null | head -1))"
-  elif has nft; then ok firewall "nft only (no iptables command): firewall.sh and block.sh need iptables-nft"
-  else miss firewall "neither iptables nor nft: firewall layer and block.sh unavailable" iptables 1; fi
+  if has iptables; then ok iptables "present (read-only: firewall.sh apply is disabled by Rules §8.11)"
+  elif has nft; then ok iptables "nft only: firewall.sh status falls back on it (apply still disabled)"
+  else miss iptables "neither iptables nor nft: defense/firewall.sh status will be blank" iptables 1; fi
   if has docker; then ok docker "$(docker --version 2>/dev/null)"
     if docker compose version >/dev/null 2>&1; then ok compose "v2 (docker compose)"
     elif has docker-compose; then ok compose "v1 (docker-compose)"
@@ -46,7 +46,7 @@ main() {
   has ss && ok ss "present" || miss ss "no port listing: health hints, hardening port audit and watchdog go blind" iproute 1
   if [ "$(id -u)" = 0 ]; then ok sudo "not needed, you are root"
   elif has sudo; then ok sudo "present (you are $(id -un), run the kit with sudo -E)"
-  else miss sudo "you are $(id -un) without sudo: capture, firewall and hardening need root" sudo 1; fi
+  else miss sudo "you are $(id -un) without sudo: traffic capture and hardening need root" sudo 1; fi
   has curl && ok curl "present" || miss curl "no quick manual checks like: curl 127.0.0.1:PORT (the kit itself uses Python)" curl 1
   has gawk && ok gawk "present" || miss gawk "awk one-liners fall back to $(command -v awk || echo 'no awk at all')" gawk 1
   pm=""; for m in apt-get dnf yum apk pacman; do has "$m" && { pm=$m; break; }; done

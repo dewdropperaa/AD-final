@@ -176,15 +176,17 @@ menu() {
 
   RESPOND                                 REPORTS
    6  Who took a flag, and how             r  Hardening report
-   7  Block an attack by its content       c  CVE report
+   7  Record a patch hint for an owner     c  CVE report
+   p  Patch proposer (scan now + list)
    8  Backups: save / list                 s  Code scan list
-   9  Firewall: status / apply / remove    a  Alert history
+   9  Firewall: status / flush only (apply disabled by Rules §8.11)   a  Alert history
    w  Web console: overview, alerts, traffic, reports (local only, closes on Ctrl-C)
    v  Traffic review in this terminal (split view, opens no port)
 
   SETUP
    g  Quickstart: detect and fill config   m  Live status board
    t  Scheduled jobs (health + backups)    q  Quit
+   T  Prep-phase countdown (30 min)        # tools/prep_timer.sh — milestones + PREP-CHECKLIST.md
 M
     printf '\n  > '; read -r k || exit 0
     case "$k" in
@@ -193,22 +195,27 @@ M
       3) $SUDO ./dashboard.sh defense ;;
       4) spin "CVE scan (offline database)" $SUDO bash tools/cve_scan.sh scan; pause ;;
       5) spin "code scan" bash -c "python3 defense/code_scan.py ${SERVICE_DIRS:-} --min med > '$LOG_DIR/code_scan.txt' 2>&1; tail -1 '$LOG_DIR/code_scan.txt'"; pause; view "$LOG_DIR/code_scan.txt" ;;
-      w) printf '  allow action buttons in the browser (run hardening, scans, block, start watchers)? [y/N] '; read -r yn
+      w) printf '  allow action buttons in the browser (run hardening, scans, record patch hints, start watchers)? [y/N] '; read -r yn
          case "$yn" in y|Y) python3 defense/traffic_ui.py --dir "$PCAP_DIR" --actions ;; *) python3 defense/traffic_ui.py --dir "$PCAP_DIR" ;; esac; pause ;;
       v) python3 defense/traffic_tui.py --dir "$PCAP_DIR" ;;
       g) python3 tools/quickstart.py --env "$ENV_FILE"; set -a; . "$ENV_FILE"; set +a; pause ;;
       G) config_tab ;;
       m) live ;;
       t) schedule ;;
+      T) bash tools/prep_timer.sh ;;
       u) bash tools/cve_scan.sh update; pause ;;
       k) spin "shared-secret check" python3 defense/secrets_check.py --report "$LOG_DIR/secrets-report.txt" >/dev/null; view "$LOG_DIR/secrets-report.txt" ;;
       6) if ls "$PCAP_DIR"/*.pcap >/dev/null 2>&1; then python3 defense/pcap_search.py "$PCAP_DIR"/*.pcap --flag-out --show 2>&1 | ${PAGER:-less -R}
          else echo "no captures in $PCAP_DIR yet: start the defense screen (3) as root first"; pause; fi ;;
+      p) python3 defense/auto_patch.py --once
+         printf '\n  proposals in %s:\n' "$LOG_DIR/patch-proposals"
+         ls -1t "$LOG_DIR/patch-proposals"/*.md 2>/dev/null | head -10 | sed 's/^/    /' || echo "    (none yet)"
+         printf '\n  read one with:   less %s/<file>.md\n' "$LOG_DIR/patch-proposals"; pause ;;
       7) bash defense/block.sh --list; printf '\n  string the attack sends and the checker never does (empty = cancel, "undo" = remove last): '; read -r pat
-         case "$pat" in "") ;; undo) $SUDO bash defense/block.sh --undo; pause ;; *) $SUDO bash defense/block.sh "$pat"; pause ;; esac ;;
+         case "$pat" in "") ;; undo) bash defense/block.sh --undo; pause ;; *) bash defense/block.sh "$pat"; pause ;; esac ;;
       8) bash defense/backup.sh save; bash defense/backup.sh list; echo; echo "restore: defense/backup.sh restore <tgz> <dir>"; pause ;;
-      9) $SUDO bash defense/firewall.sh status; printf '\n  [a]pply  [c]onfirm  [f]lush  [enter] nothing: '; read -r f
-         case "$f" in a) $SUDO bash defense/firewall.sh apply ;; c) $SUDO bash defense/firewall.sh confirm ;; f) $SUDO bash defense/firewall.sh flush ;; esac; pause ;;
+      9) $SUDO bash defense/firewall.sh status; printf '\n  [f]lush  [enter] nothing: '; read -r f
+         case "$f" in f) $SUDO bash defense/firewall.sh flush ;; esac; pause ;;
       r) view "$LOG_DIR/hardening-report.txt" ;;
       c) view "$LOG_DIR/cve-report.txt" ;;
       s) view "$LOG_DIR/code_scan.txt" ;;

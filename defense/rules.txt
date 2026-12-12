@@ -1,6 +1,8 @@
-# One Python regex per line (matched against raw client bytes). Reloaded live.
-# Add a rule only after you SAW the attack in traffic, and test with --dry-run first:
-# a rule that also matches the checker costs you SLA points every tick.
+# HISTORICAL. This file used to feed defense/filter_proxy.py (a sidecar WAF),
+# which is now disabled: GCC Dubai 2026 Rules §6.3 and §8.9 forbid separate
+# inbound proxies and pattern-based WAF defences.
 #
-# {{RULE_1}}
-# {{RULE_2}}
+# Any pattern you would have put here must be enforced INSIDE the service code
+# (Rules §6.2 — input validation with a regex is allowed in the service itself).
+# Record ideas in logs/patch-hints.txt via defense/block.sh "<pattern>" and
+# then patch the service with defense/deploy_patch.sh.

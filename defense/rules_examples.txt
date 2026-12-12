@@ -1,6 +1,10 @@
-# Starter signatures for filter_proxy.py, grouped by attack class. ALL DISABLED.
-# Copy a line into defense/rules.txt ONLY after --dry-run shows it never matches the checker.
-# These are byte regexes against raw client data (so URL-encoded variants are listed too).
+# Reference signatures by attack class, kept for READING by service owners. ALL DISABLED.
+#
+# GCC Dubai 2026 Rules §6.3 and §8.9 forbid feeding these to a sidecar WAF
+# (defense/filter_proxy.py is disabled). Owners should use these as hints for
+# writing INPUT VALIDATION inside the service code (Rules §6.2), e.g. a regex
+# in the request handler that returns 400 before the vulnerable logic runs.
+# These are byte regexes against raw client data (URL-encoded variants included).
 # A service that legitimately accepts code, templates, SQL-looking text or file paths will
 # false-positive on the matching class: skip that class for that service.
 

@@ -270,7 +270,7 @@ def main():
             print(f"    source: {cip}" + ("  (same address as other clients? then traffic is NATed and the address means nothing)" if cip.startswith("127.") else ""))
             text = c2s[:args.max_bytes].decode("latin-1").encode("unicode_escape").decode().replace("\\r\\n", "\n      ").replace("\\n", "\n      ")
             print("    > " + text + ("\n    ...(truncated)" if len(c2s) > args.max_bytes else ""))
-            print("    block: defense/block.sh '<a string from above that the checker never sends>'   (content only, never by IP)")
+            print("    hint:  defense/block.sh '<a string from above that the checker never sends>'   (appends to logs/patch-hints.txt; owner patches the service code)")
     if args.stats:
         for port, (n, leak) in sorted(stats.items()):
             print(f"port {port}: {n} flows, {leak} with a flag going out")

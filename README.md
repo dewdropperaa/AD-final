@@ -1,6 +1,8 @@
 # lm9edem · Blue-team / defense operations console 4 Dewdropper
 
-lm9edem is an offline defense console for attack-defense scenarios/competitions. It hardens your vulnbox, watches every service and every flag that leaves it, shows you how each attack worked, and lets you block and patch without losing points.
+lm9edem is an offline defense console for attack-defense scenarios/competitions. It hardens your vulnbox, watches every service and every flag that leaves it, shows you how each attack worked, and helps owners patch the service code — the only defence allowed under GCC Dubai 2026 rules (see `RULES.md`).
+
+**GCC Dubai 2026 rule compliance**: `defense/firewall.sh apply` and `defense/filter_proxy.py` are disabled on purpose (Rules §8.11 forbids iptables changes, §6.3 and §8.9 forbid sidecar WAFs). `defense/block.sh` records patch hints to `logs/patch-hints.txt`; the service owner patches the code with `defense/deploy_patch.sh`.
 
 Offline, stdlib-only (Python 3 + bash). One tool per file, every setting a `{{PLACEHOLDER}}` in
 `config.env`. Load it in every shell:
@@ -39,9 +41,11 @@ Read `RULES.md` (what the event forbids and how the kit stays inside it) and `PL
 | Host | `defense/harden.sh [--apply]` | Audit ports, users, keys, cron, SUID, secrets; lock SSH to keys |
 | Containers | `defense/harden_docker.sh` | Exposed ports, privileged containers, mounts, compose files |
 | Data stores | `defense/harden_db.sh` | Databases / caches reachable from the game network |
+| PHP runtime | `bash defense/php-hardening.sh [--audit|--apply]` | Audit PHP version/configuration; opt-in guarded PHP/FPM hardening with backups and rollback |
 | Code | `defense/code_scan.py DIR...` | Risky lines in Python, PHP, JS, Go, C, Java, Ruby: where to read first |
-| Network | `defense/firewall.sh apply` / `confirm` | Host + Docker chains, pattern resets, flood limit, 60 s auto-revert |
-| Application | `defense/filter_proxy.py` | Regex filter in front of one service; `rules_examples.txt` has starter signatures per attack class |
+| Network | `defense/firewall.sh status` / `flush` only | Read-only inspect or remove leftover ADCTF chains. `apply` and `confirm` refuse per Rules §8.11. No pattern blocking, no flood limit, no default DROP. |
+| Application | `defense/block.sh "<string>"` | Appends a patch hint to `logs/patch-hints.txt`. Owner then patches the service code with `deploy_patch.sh` (Rules §6.2). `filter_proxy.py` is disabled (Rules §6.3/§8.9). |
+| Auto-patch proposer | `defense/auto_patch.py --loop` | Classifies every attack it sees in the pcaps into one of 11 known classes (JSON/PHP/pickle/Java deser, path traversal, SQLi, SSTI, cmd inject, SSRF, XXE, proto pollution). Writes a numbered copy-paste patch proposal per (service, class) to `logs/patch-proposals/<svc>-<class>.md` with exact vim/nano steps and rollback. Already in `./dashboard.sh defense`. Also menu `p` in `./lm9edem`. |
 | Visibility | `defense/monitor.py` | UP / MUMBLE / DOWN with HTTP and custom functional checks, disk warning |
 | | `defense/checker_probe.py` | Checker-style store-a-flag-read-it-back probe: catches MUMBLE and silent CORRUPT (lost stored flags) before the jury does; gates `deploy_patch.sh` |
 | | `defense/flag_watch.sh` | Live alert when a flag leaves the box |
@@ -52,7 +56,7 @@ Read `RULES.md` (what the event forbids and how the kit stays inside it) and `PL
 | | `offense/farm_monitor.py` | Watches which exploits still score (EARNING/PATCHED/DEAD); `--write` pauses the patched ones so the submit budget goes to earners |
 | | `offense/attack_watch.py` | Spots a new flag-stealing attack in the captures and weaponises it; `--auto-promote` verifies it against your own box and makes it live only if it reads a flag |
 | | `offense/exploits/_template*.py` | Skeletons (raw, HTTP, TCP). You write the exploit steps at the event |
-| Defense console | `./lm9edem` | Operator menu for everything defensive: hardening, health, CVE and code scans, flag-theft lookup, blocking, backups, firewall, reports. Also `sudo -E ./lm9edem up`, `./lm9edem health`, `./lm9edem 120` |
+| Defense console | `./lm9edem` | Operator menu for everything defensive: hardening, health, CVE and code scans, flag-theft lookup, patch hints, backups, firewall status / flush only, reports. Also `sudo -E ./lm9edem up`, `./lm9edem health`, `./lm9edem 120` |
 | Practice | `lab/lab.py` | Local game on loopback: mock gameserver, toy service, scoreboard |
 | Bridge | `tools/sync_pull.sh` | Pull fresh pcaps from the vulnbox to your laptop each interval (incremental, pull-only) so `attack_watch` always has the latest attacks |
 | Prep | `tools/fetch_offline.sh` | Run once with internet before the event: wheels, repos, base images |
@@ -71,8 +75,16 @@ Read `RULES.md` (what the event forbids and how the kit stays inside it) and `PL
 ## One-screen dashboard (tmux)
 
     sudo -E ./dashboard.sh defense    # on the vulnbox: alerts, health, host watchdog, flag leaks, capture, shell
-    ./dashboard.sh offense            # on the farm laptop: alerts, runner, submitter, per-exploit stats, shell
+    ./dashboard.sh offense            # on the farm laptop: alerts, runner, submitter, ATTACK AUTO-EXPLOIT, PCAP SYNC, per-exploit stats, shell
     ./dashboard.sh all | lab | stop   # both windows / practice against the local lab / kill everything
+
+`./dashboard.sh offense` starts the full auto-exploit chain in two extra panes:
+`tools/sync_pull.sh` pulls fresh pcaps from the vulnbox every 15 s, and
+`offense/attack_watch.py --auto-promote --vulnbox $VULNBOX_IP` watches them,
+auto-generates an exploit from any new flag-stealing attack it sees, verifies
+it against your own box, and promotes it live for `runner.py` to fire at every
+other team next tick. Both panes refuse to start (with the fix message) if
+`VULNBOX_IP` is still a `{{PLACEHOLDER}}`, so a half-configured kit fails loudly.
 
 The ALERTS pane (`tools/alerts.py`) follows every tool's log in `logs/`, colours by severity,
 collapses repeats and rings on CRIT. `defense/watch_host.py` reports new listeners, outbound
@@ -90,8 +102,8 @@ Every WARN / CRIT line in ALERTS is followed by two lines:
 From alert to block:
 1. `defense/pcap_search.py pcaps/*.pcap --flag-out --show` prints, per stolen flag: `nature:` (attack class),
    `source:`, the request the client sent, and a ready `block:` line.
-2. `defense/block.sh '<string from that request>'` (firewall, root) or `defense/block.sh --proxy '<regex>'`.
-3. Watch one tick. SLA dropped? `defense/block.sh --undo`. Then write the real patch.
+2. `defense/block.sh '<string from that request>'` records a patch hint in `logs/patch-hints.txt` (no iptables / no proxy — Rules §8.11, §6.3, §8.9).
+3. Owner reads the hint, patches the service code with `defense/deploy_patch.sh` (Rules §6.2), and watches the next few rounds on the scoreboard. If anything went wrong, `defense/backup.sh restore` puts the pre-patch code back without touching data.
 
 Using a captured attack yourself: every team runs the same service, so the request you captured works
 against all of them, not only its sender. Copy it into a copy of `offense/exploits/_template_http.py`,
@@ -103,7 +115,8 @@ test with `offense/runner.py --test $VULNBOX_IP --only <name>`, and the runner p
 - `m` Live status board: services, watchers, disk, backups, leaks, last alerts; refreshes every 2 s.
 - `t` Scheduled jobs: installs or removes two cron entries (health every 2 min, backup every 15 min keeping the newest 40; pre-patch backups are never pruned).
 - `NOTIFY_WALL=1` in the config: critical alerts are also broadcast to every logged-in terminal.
-- Full hardening (`1`) now has a progress bar and a deep-audit step: empty passwords, passwordless sudo, extra root accounts, services running as root, debug switches, docker socket mounts, executables in temp folders.
+- Full hardening (`1`) now has a progress bar, a deep-audit step, PHP configuration inventory, and an offline Trivy CVE scan when its database is installed: empty passwords, passwordless sudo, extra root accounts, services running as root, debug switches, docker socket mounts, executables in temp folders, and vulnerable installed packages.
+- PHP configuration is inventoried during full hardening but never changed automatically. Review [the runtime hardening snippets](defense/hardening-snippets/README.md) for PHP settings, CVE scanning, web-server/WAF configuration, runtime guards, and auditd examples. The `bash defense/php-hardening.sh --apply` mode is opt-in and performs configuration tests and graceful reloads with rollback; it does not upgrade packages.
 
 ## Traffic review in the browser (`./lm9edem` → `w`, or `python3 defense/traffic_ui.py`)
 
@@ -132,7 +145,7 @@ Page modules: `defense/web_alerts.py`, `web_hardening.py`, `web_scans.py`, `web_
 
 `./lm9edem` → `w` asks whether to allow action buttons; directly: `python3 defense/traffic_ui.py --actions`.
 Without it the console is read-only. With it, an Actions section and buttons on each page run a fixed list of the kit's
-own defense scripts (health, backup, code scan, CVE scan, full hardening, firewall apply / keep / remove, block a string,
+own defense scripts (health, backup, code scan, CVE scan, full hardening, record a patch hint,
 undo). Risky ones show what they will do and ask to confirm; every run is recorded in `logs/web-actions.log`.
 Root actions need the console started as root (`sudo -E ./lm9edem`). Traffic also has Timeline and Suricata alerts tabs.
 

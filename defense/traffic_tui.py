@@ -142,8 +142,9 @@ def detail(f, flows, w, compare, hexview=False, tags=()):
             for line in clean(data):
                 hit = bool(flag_re and flag_re.search(line.encode()))
                 out += [(x, "leak" if hit else "") for x in wrap(line, w)]
-    out.append(("", "")); out.append(("-- BLOCK (by content, never by address) --", "head"))
-    out += [("sudo defense/block.sh '<string only the attack sends>'", ""), ("defense/block.sh --undo      if your service status drops", "dim")]
+    out.append(("", "")); out.append(("-- PATCH HINT (owner patches the service code, Rules §6.2) --", "head"))
+    out += [("defense/block.sh '<string only the attack sends>'   # appends to logs/patch-hints.txt", ""),
+            ("defense/block.sh --undo                              # remove the last hint", "dim")]
     return out
 
 

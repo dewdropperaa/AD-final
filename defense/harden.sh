@@ -41,7 +41,18 @@ command -v docker >/dev/null && docker ps --format '  {{.Names}}  {{.Ports}}' 2>
 
 if [ "$APPLY" = 1 ]; then
   h "Applying SSH lockdown"
-  if [ -s /root/.ssh/authorized_keys ]; then
+  # Rules §8.10: must not change settings for accounts the organiser uses. Rules §9.6-9.7: must
+  # grant inspection access on request. If the organiser logs in as root with a password, flipping
+  # PasswordAuthentication to "no" locks them out and is a violation. Require an explicit
+  # ADCTF_SSH_LOCKDOWN=1 (set only after confirming at the briefing) before changing sshd_config.
+  if [ "${ADCTF_SSH_LOCKDOWN:-0}" != 1 ]; then
+    echo "  SKIPPED: refusing to change sshd_config until ADCTF_SSH_LOCKDOWN=1 is set."
+    echo "  Why: Rules §8.10 forbids changing settings on organiser-owned accounts. If the"
+    echo "  organiser logs in as root with a password, disabling password auth locks them out."
+    echo "  At the briefing, ask whether root belongs to your team. Only if YES, run:"
+    echo "    sudo ADCTF_SSH_LOCKDOWN=1 defense/harden.sh --apply"
+    echo "  Meanwhile: install your SSH key (ssh-copy-id root@<box>) and set a strong password (passwd)."
+  elif [ -s /root/.ssh/authorized_keys ]; then
     cp -n /etc/ssh/sshd_config /etc/ssh/sshd_config.orig
     sed -i -E 's/^#?\s*PasswordAuthentication.*/PasswordAuthentication no/; s/^#?\s*PermitRootLogin.*/PermitRootLogin prohibit-password/' /etc/ssh/sshd_config
     if sshd -t; then
@@ -55,5 +66,6 @@ if [ "$APPLY" = 1 ]; then
     echo "  install your key, then rerun. Meanwhile: run 'passwd' now."
   fi
 else
-  printf '\nAudit only. Re-run with --apply to lock SSH to keys. Also run: passwd\n'
+  printf '\nAudit only. Re-run with --apply to lock SSH to keys (needs ADCTF_SSH_LOCKDOWN=1 after briefing).\n'
+  printf 'Also check at the briefing whether root is your account before running: passwd\n'
 fi

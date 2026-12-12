@@ -431,23 +431,17 @@ ACTIONS = {  # name: (button text, argv, needs root, asks to confirm, what it do
     "secrets": ("Check for shared secrets", [sys.executable, "defense/secrets_check.py", "--report", os.path.join(LOG_DIR, "secrets-report.txt")], False, False,
                 "Finds secret keys and default passwords baked into the services (the same on every team's box) and writes each one's safe rotation steps. Changes nothing."),
     "harden": ("Run the full hardening", ["bash", "defense/harden_all.sh"], True, True,
-               "Backs up first, applies safe kernel settings, locks SSH to keys if a key is installed, and applies the firewall when every open port is a declared service. Writes the Hardening report."),
-    "fw_apply": ("Apply the firewall", ["bash", "defense/firewall.sh", "apply"], True, True,
-                 "Installs the firewall rules. They remove themselves after 60 seconds unless you then press Keep the firewall rules."),
-    "fw_confirm": ("Keep the firewall rules", ["bash", "defense/firewall.sh", "confirm"], True, False, "Cancels the 60-second automatic removal. Press only after checking SSH and the services still work."),
-    "fw_flush": ("Remove the firewall rules", ["bash", "defense/firewall.sh", "flush"], True, True, "Removes every rule this kit added. Services stay reachable; filtering stops."),
-    "block": ("Block this string in the firewall", ["bash", "defense/block.sh"], True, True,
-              "Connections to your services that contain this exact string are reset. Rules revert after 60 seconds unless kept. If it also matches the checker you lose availability."),
-    "block_proxy": ("Block this pattern in the filter proxy", ["bash", "defense/block.sh", "--proxy"], False, True, "Adds a regular expression to the filter proxy rules. Takes effect on the next connection."),
+               "Backs up first, applies safe kernel settings, locks SSH to keys if a key is installed, audits open ports, databases and shared secrets, and writes the Hardening report. Does NOT touch iptables (Rules §8.11) or install any sidecar proxy (§6.3)."),
+    "block": ("Record a patch hint for the service owner", ["bash", "defense/block.sh"], False, True,
+              "Appends this string to logs/patch-hints.txt so the owner patches the matching request shape in the service code (Rules §6.2). Does NOT touch iptables or any proxy."),
     "watch_start": ("Start the watchers", None, False, False,
                     "Starts the service monitor, host watchdog, alert feed, flag-leak watcher and traffic capture in the background, the same ones the terminal defense screen runs. Ones already running are left alone. The last two need root."),
     "watch_stop": ("Stop the watchers", None, False, True, "Stops the watchers this web console started. Watchers started from a terminal keep running."),
-    "block_undo": ("Remove the last block rule", ["bash", "defense/block.sh", "--undo"], True, True, "Removes the most recently added line from both rule files."),
+    "block_undo": ("Remove the last patch hint", ["bash", "defense/block.sh", "--undo"], False, True, "Removes the most recently added line from logs/patch-hints.txt."),
 }
-NEEDS_TEXT = {"block": "string", "block_proxy": "pattern"}
+NEEDS_TEXT = {"block": "string"}
 CARD = {"secrets": "Shared secrets", "watch_start": "Watchers on", "watch_stop": "Watchers off", "health": "Health check", "codescan": "Service code", "cve": "Installed software", "backup": "Backup", "harden": "Full hardening",
-        "fw_apply": "Firewall on", "fw_confirm": "Keep the firewall", "fw_flush": "Firewall off", "block": "Firewall block",
-        "block_proxy": "Proxy block", "block_undo": "Undo the last block"}
+        "block": "Patch hint", "block_undo": "Undo the last hint"}
 SECTION_ACTS = {"live": ("watch_start", "watch_stop"), "": ("health",), "hardening": ("harden",), "scans": ("cve", "codescan", "secrets"), "setup": ("backup",)}
 jobs = {}  # id -> dict(name, proc, path, started)
 
@@ -495,11 +489,10 @@ def job_panel(jid):
         hint = " · it needs root: start the console with sudo -E ./lm9edem" if "sudo:" in out else ""
         state, tone = f"finished with problems (exit code {rc}){hint}", "bad"
     after = {"secrets": ("scans?view=secrets", "Open the shared secrets"), "harden": ("hardening", "Open the hardening report"), "cve": ("scans", "Open the scan results"), "codescan": ("scans?view=code", "Open the code list"),
-             "backup": ("setup?view=backups", "See the backups"), "block": ("setup?view=rules", "See the block rules"), "block_proxy": ("setup?view=rules", "See the block rules"),
-             "block_undo": ("setup?view=rules", "See the block rules")}.get(j["name"])
+             "backup": ("setup?view=backups", "See the backups"), "block": ("setup?view=rules", "See the patch hints"),
+             "block_undo": ("setup?view=rules", "See the patch hints")}.get(j["name"])
     links = [f"<a href='/{TOKEN}/job/{jid}'>Full output</a>"] + ([f"<a href='/{TOKEN}/{after[0]}'>{after[1]}</a>"] if after and rc is not None else [])
-    keep = (f"<div class='next urgent'><b>The firewall removes itself in 60 seconds</b>Check that SSH and your services still work, then keep it.{action_bar(('fw_confirm',))}</div>"
-            if j["name"] in ("fw_apply", "block") and rc == 0 else "")
+    keep = ""
     return (f"<section class='jobpanel {tone}' aria-live=polite><header><b>{html.escape(title)}</b><span>{html.escape(state)}</span>"
             f"<a class=x href='{html.escape(dismiss, quote=True)}'>Dismiss</a></header>"
             + (f"<p class=dim>Text: <code>{html.escape(j['text'])}</code></p>" if j["text"] else "")
@@ -663,11 +656,10 @@ def job_page(jid):
         hint = " It needs root: start the console with <code>sudo -E ./lm9edem</code> and press <code>w</code>." if "sudo:" in out else ""
         state = f"<p class='state bad'>Finished with problems (exit code {rc}).</p><p>Read the output below.{hint}</p>"
     after = {"harden": ("hardening", "Open the hardening report"), "cve": ("scans", "Open the scan results"), "codescan": ("scans?view=code", "Open the code list"),
-             "backup": ("setup?view=backups", "See the backups"), "block": ("setup?view=rules", "See the block rules"), "block_proxy": ("setup?view=rules", "See the block rules"),
-             "block_undo": ("setup?view=rules", "See the block rules")}.get(j["name"])
+             "backup": ("setup?view=backups", "See the backups"), "block": ("setup?view=rules", "See the patch hints"),
+             "block_undo": ("setup?view=rules", "See the patch hints")}.get(j["name"])
     more = f"<p><a class=btn href='/{TOKEN}/{after[0]}'>{after[1]}</a></p>" if after and rc is not None else ""
-    keep = (f"<div class='next urgent'><b>The firewall removes itself in 60 seconds</b>Check that SSH and your services still work, then keep it."
-            f"{action_bar(('fw_confirm',))}</div>") if j["name"] in ("fw_apply", "block") and rc == 0 else ""
+    keep = ""
     body = (f"<h1>{html.escape(title)}</h1>{state}{keep}" + (f"<p>Text: <code>{html.escape(j['text'])}</code></p>" if j["text"] else "") +
             f"<h2>Output</h2><pre>{html.escape(out) or '(nothing yet)'}</pre>{more}<p><a href='/{TOKEN}/actions'>Back to actions</a></p>")
     return page(title, body, refresh=2 if rc is None else 0, section="actions")
@@ -686,8 +678,8 @@ def confirm_page(name, text, back):
 
 
 def actions_page(error=""):
-    groups = [("Watchers", ("watch_start", "watch_stop")), ("Check", ("health", "codescan", "cve", "secrets")), ("Protect", ("backup", "harden")), ("Firewall", ("fw_apply", "fw_confirm", "fw_flush")),
-              ("Block an attack", ("block", "block_proxy", "block_undo"))]
+    groups = [("Watchers", ("watch_start", "watch_stop")), ("Check", ("health", "codescan", "cve", "secrets")), ("Protect", ("backup", "harden")),
+              ("Patch hints (owner patches the service code, Rules §6.2)", ("block", "block_undo"))]
     body = ["<h1>Actions</h1><p>Each button runs one of the kit's own scripts on this machine. Red-outlined ones change the box and ask you to confirm first.</p>",
             f"<div class='alert crit'><b>{html.escape(error)}</b></div>" if error else ""]
     running = [(i, j) for i, j in jobs.items() if j["proc"] and j["proc"].poll() is None]
@@ -1096,14 +1088,14 @@ def flow_page(i, hexview=False):
             f"<section class=pane><header>Response<span>{len(f['s2c'])} bytes · service to client</span></header><pre>{body_view(f['s2c'], hexview)}</pre></section></div>"
             f"<div class='next{' urgent' if f['leaked'] else ''}'><b>What to do with this connection</b>"
             f"<ol><li>Compare it with a normal connection (links above).</li><li>Pick a string that only this request contains.</li>"
-            f"<li>Block that string{' with the box below' if args.actions else ' with one of the commands below'}.</li><li>Watch the scoreboard for one round; undo if your service status drops.</li>"
-            f"<li>Patch the service code. Blocking only buys time.</li></ol></div>"
-            + (f"<div class=act><b>Block from here</b><p>Paste a string from the request above that normal use never sends. You will be asked to confirm.</p>"
-               f"<form method=post action='/{TOKEN}/run/block'>{back_field()}<input name=text size=38 maxlength=200 required aria-label='string to block' placeholder='string only the attack sends (6+ characters)'>"
-               f"<button class=risky>Block this string in the firewall</button></form></div>" if args.actions else "") +
-            f"<details><summary>Block commands for a terminal</summary>"
-            f"<pre>sudo defense/block.sh '&lt;string&gt;'        # firewall, auto-reverts in 60 s unless confirmed\n"
-            f"defense/block.sh --proxy '&lt;regex&gt;'      # filter proxy, live\ndefense/block.sh --undo                  # if SLA drops</pre></details>")
+            f"<li>Record a patch hint{' with the box below' if args.actions else ' with the command below'} so the service owner sees it.</li>"
+            f"<li>Patch the service code (Rules §6.2 — input validation in the service itself). Under Dubai 2026 rules we cannot block with a firewall rule (§8.11) or a sidecar proxy (§6.3/§8.9).</li></ol></div>"
+            + (f"<div class=act><b>Record a patch hint</b><p>Paste a string from the request above that normal use never sends. Appends to logs/patch-hints.txt. You will be asked to confirm.</p>"
+               f"<form method=post action='/{TOKEN}/run/block'>{back_field()}<input name=text size=38 maxlength=200 required aria-label='string to record as a patch hint' placeholder='string only the attack sends (6+ characters)'>"
+               f"<button class=risky>Record this string as a patch hint</button></form></div>" if args.actions else "") +
+            f"<details><summary>Hint command for a terminal</summary>"
+            f"<pre>defense/block.sh '&lt;string&gt;'           # appends to logs/patch-hints.txt (no iptables, no proxy)\n"
+            f"defense/block.sh --undo                   # remove the last hint</pre></details>")
     return page(f"Connection {stamp(f)}", "<h1>Traffic</h1>" + body, tab="traffic?leak=1" if f["leaked"] else "traffic")
 
 
