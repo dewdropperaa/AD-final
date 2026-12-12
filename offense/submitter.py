@@ -73,8 +73,10 @@ def submit_tcp(flags):
 
 def classify(resp):
     r = resp.lower()
+    # Rules §4.6 lists three failure responses from ForcAD: "Flag is your own",
+    # "Flag is too old", "Wrong flag". Keep the loose word matches so any gameserver works.
     for status, words in (("old", ("old", "expire", "too late")), ("own", ("own", "your")),
-                          ("dup", ("dup", "already")), ("invalid", ("inv", "denied", "unknown", "no such")),
+                          ("dup", ("dup", "already")), ("invalid", ("wrong", "inv", "denied", "unknown", "no such")),
                           ("accepted", ("accept", "ok", "ack", "success", "valid", "points"))):
         if any(w in r for w in words):
             return status
@@ -96,9 +98,18 @@ if args.stats:
         print(*row, sep="\t")
     raise SystemExit
 
+own = E("VULNBOX_IP", "")
+if own and "{{" in own:
+    own = ""
+
 while True:
     if args.lifetime:
         db.execute("UPDATE flags SET status='expired' WHERE status='pending' AND ts < ?", (time.time() - args.lifetime,))
+        db.commit()
+    if own:
+        # Our own flags can't score and the gameserver would reject them with "Flag is your own".
+        # Marking them locally keeps them out of every batch so they don't eat SUBMIT_BATCH quota.
+        db.execute("UPDATE flags SET status='own' WHERE status='pending' AND team=?", (own,))
         db.commit()
     paused = paused_exploits()
     skip = (" AND exploit NOT IN (%s)" % ",".join("?" * len(paused))) if paused else ""
